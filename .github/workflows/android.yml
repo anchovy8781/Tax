@@ -79,6 +79,20 @@ jobs:
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
           for f in dist/*.apk; do "$APKSIGNER" verify --print-certs "$f" | head -3; done
 
+      - name: Diagnose APK
+        if: always()
+        shell: bash
+        run: |
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          for f in dist/*.apk; do
+            note() { echo "::notice title=$1::$(echo "$2" | tr '\n' '|' | cut -c1-1500)"; }
+            note "badging" "$("$BT"/aapt2 dump badging "$f" 2>&1 | grep -E "^package|sdkVersion|targetSdk|native-code|uses-permission|application-label:" | head -20)"
+            note "signer" "$("$BT"/apksigner verify -v --print-certs "$f" 2>&1 | head -12)"
+            note "zipalign" "$("$BT"/zipalign -c -P 16 -v 4 "$f" 2>&1 | grep -E "lib/.*\.so|Verification" | head -8)"
+            note "libs" "$(unzip -l "$f" | grep -E "lib/[^/]+/" | awk '{print $4}' | cut -d/ -f2 | sort | uniq -c)"
+            note "entries" "$(unzip -l "$f" | tail -1)"
+          done
+
       - uses: actions/upload-artifact@v4
         with:
           name: Weltax-apk
