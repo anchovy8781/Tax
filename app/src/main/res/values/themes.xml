@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 첫 프레임이 흰색으로 번쩍이지 않도록 창 배경을 앱 색과 맞춘다. -->
+    <style name="Theme.Weltax" parent="@android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/ultramarine</item>
+        <item name="android:colorBackground">@color/ultramarine</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLayoutInDisplayCutoutMode">shortEdges</item>
+    </style>
+</resources>

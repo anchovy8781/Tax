@@ -1,0 +1,22 @@
+# Gradle / Android
+.gradle/
+build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+captures/
+.cxx/
+
+# 비공개 서명 키는 절대 커밋하지 않는다. (app/weltax-public.keystore 만 예외: 공개 빌드용 키)
+*.jks
+*.keystore
+!app/weltax-public.keystore
+keystore.properties
+release.keystore
+
+# 로컬 산출물
+dist/
+*.apk
+*.aab
+.DS_Store
