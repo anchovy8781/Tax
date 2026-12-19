@@ -72,8 +72,8 @@ jobs:
         run: |
           mkdir -p dist
           for f in app/build/outputs/apk/release/*.apk; do
-            abi=$(basename "$f" .apk | sed 's/.*release-\?//; s/^app-//')
-            cp "$f" "dist/Weltax-${{ steps.ver.outputs.name }}-${abi:-all}.apk"
+            abi=$(basename "$f" .apk | sed 's/^app-//; s/-release$//')
+            cp "$f" "dist/Weltax-${{ steps.ver.outputs.name }}-${abi}.apk"
           done
           ls -la dist
           APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
