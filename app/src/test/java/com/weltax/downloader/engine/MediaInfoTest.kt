@@ -46,7 +46,7 @@ class MediaInfoTest {
         assertEquals(213L, result.durationSeconds)
         assertEquals(1080, result.maxResolution)
         assertEquals(parsed.thumbnail, result.thumbnailUrl)
-        assertEquals(listOf(1080, 720, 480, 360, 240), result.mp4Tiers())
+        assertEquals(listOf(1080, 720, 480, 360, 240), result.videoTiers())
     }
 
     @Test
@@ -63,7 +63,7 @@ class MediaInfoTest {
         assertNull(result.uploader)
         assertNull(result.durationSeconds)
         assertNull(result.maxResolution)
-        assertFalse(result.canMp4)
+        assertFalse(result.canVideo)
     }
 
     @Test
@@ -102,12 +102,12 @@ class MediaInfoTest {
 
     @Test
     fun mp4TiersFollowSourceResolution() {
-        assertEquals(listOf(1080, 720, 480, 360, 240), info(1080).mp4Tiers())
-        assertEquals(listOf(1080, 720, 480, 360, 240), info(2160).mp4Tiers())
-        assertEquals(listOf(720, 480, 360, 240), info(720).mp4Tiers())
-        assertEquals(listOf(480, 360, 240), info(640).mp4Tiers())
-        assertEquals(listOf(240), info(144).mp4Tiers())
-        assertTrue(info(null).mp4Tiers().isEmpty())
+        assertEquals(listOf(1080, 720, 480, 360, 240), info(1080).videoTiers())
+        assertEquals(listOf(1080, 720, 480, 360, 240), info(2160).videoTiers())
+        assertEquals(listOf(720, 480, 360, 240), info(720).videoTiers())
+        assertEquals(listOf(480, 360, 240), info(640).videoTiers())
+        assertEquals(listOf(240), info(144).videoTiers())
+        assertTrue(info(null).videoTiers().isEmpty())
     }
 
     @Test
@@ -131,5 +131,47 @@ class MediaInfoTest {
             } catch (_: IllegalArgumentException) {
             }
         }
+    }
+
+    @Test
+    fun availableFormatsFollowTheVideo() {
+        val audioOnly = info(null)
+        assertEquals(listOf(OutputFormat.MP3, OutputFormat.M4A, OutputFormat.OPUS, OutputFormat.WAV, OutputFormat.FLAC), audioOnly.availableFormats())
+        val full = info(720).copy(hasSubtitles = true)
+        assertTrue(OutputFormat.MKV in full.availableFormats())
+        assertTrue(OutputFormat.SRT in full.availableFormats())
+        assertFalse(OutputFormat.ZIP in full.availableFormats())
+        assertFalse(OutputFormat.SRT in info(720).availableFormats())
+    }
+
+    @Test
+    fun compactPresets() {
+        assertEquals(96, info(720).compactQuality(OutputFormat.MP3))
+        assertEquals(360, info(1080).compactQuality(OutputFormat.MP4))
+        assertEquals(240, info(240).compactQuality(OutputFormat.WEBM))
+        assertEquals(0, info(720).compactQuality(OutputFormat.FLAC))
+        assertTrue(96 in MP3_BITRATES)
+        assertTrue(360 in MP4_TIERS)
+    }
+
+    @Test
+    fun qualityOptionsAndDefaultsPerFormat() {
+        val i = info(1080)
+        assertTrue(i.qualityOptions(OutputFormat.WAV).isEmpty())
+        assertEquals(0, i.defaultQuality(OutputFormat.OPUS))
+        assertEquals(MP3_BITRATES, i.qualityOptions(OutputFormat.MP3))
+        assertEquals(i.videoTiers(), i.qualityOptions(OutputFormat.MKV))
+        assertEquals(1080, i.defaultQuality(OutputFormat.MKV))
+    }
+
+    private fun json(extra: String) = """{"id":"dQw4w9WgXcQ","title":"t","duration":10,"formats":[]$extra}"""
+
+    @Test
+    fun subtitleDetectionIgnoresMassTranslations() {
+        assertTrue(MediaInfoParser.parse(json(""","subtitles":{"ko":[{"ext":"vtt"}]}"""), parsed).hasSubtitles)
+        assertTrue(MediaInfoParser.parse(json(""","automatic_captions":{"en-orig":[{"ext":"vtt"}]}"""), parsed).hasSubtitles)
+        assertFalse(MediaInfoParser.parse(json(""","automatic_captions":{"ja":[{"ext":"vtt"}],"de":[{"ext":"vtt"}]}"""), parsed).hasSubtitles)
+        assertFalse(MediaInfoParser.parse(json(""","subtitles":{"ko":[]}"""), parsed).hasSubtitles)
+        assertFalse(MediaInfoParser.parse(json(""), parsed).hasSubtitles)
     }
 }

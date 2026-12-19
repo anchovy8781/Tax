@@ -70,4 +70,61 @@ class YtdlpOptionsTest {
             YtdlpOptions.info(parsed, null)
         assertTrue(args.none { it.value?.contains("youtu") == true })
     }
+
+    private fun dl(format: OutputFormat, q: Int = 0) =
+        YtdlpOptions.download(DownloadSpec(parsed, format, q), "/d", null)
+
+    @Test
+    fun audioFormatsExtractWithoutQualityExceptMp3() {
+        for ((format, ext) in listOf(
+            OutputFormat.M4A to "m4a", OutputFormat.OPUS to "opus",
+            OutputFormat.WAV to "wav", OutputFormat.FLAC to "flac",
+        )) {
+            val args = dl(format)
+            assertTrue(args.has("-x"))
+            assertTrue(args.has("--audio-format", ext))
+            assertFalse("$ext 는 음질 옵션이 없다", args.any { it.flag == "--audio-quality" })
+        }
+        assertEquals("ba[ext=m4a]/ba/b", dl(OutputFormat.M4A).valueOf("-f"))
+        assertEquals("ba[acodec=opus]/ba/b", dl(OutputFormat.OPUS).valueOf("-f"))
+    }
+
+    @Test
+    fun webmAndMkvArguments() {
+        val webm = dl(OutputFormat.WEBM, 720)
+        assertEquals("webm", webm.valueOf("--merge-output-format"))
+        assertEquals("res:720", webm.valueOf("-S"))
+        // webm 에 담을 수 없는 코덱으로 합치지 않도록 대체 형식이 없다.
+        assertEquals("bv*[ext=webm]+ba[ext=webm]/b[ext=webm]", webm.valueOf("-f"))
+        val mkv = dl(OutputFormat.MKV, 1080)
+        assertEquals("mkv", mkv.valueOf("--merge-output-format"))
+        assertEquals("mkv", mkv.valueOf("--remux-video"))
+    }
+
+    @Test
+    fun subtitleArguments() {
+        val args = dl(OutputFormat.SRT)
+        assertTrue(args.has("--skip-download"))
+        assertTrue(args.has("--write-subs"))
+        assertTrue(args.has("--write-auto-subs"))
+        assertEquals("ko,en", args.valueOf("--sub-langs"))
+        assertEquals("srt", args.valueOf("--convert-subs"))
+        assertFalse(args.any { it.flag == "-x" || it.flag == "-f" })
+    }
+
+    @Test
+    fun archiveIsNotADownloadTargetAndQualityMustBeZeroForOthers() {
+        try {
+            dl(OutputFormat.ZIP)
+            fail("ZIP 은 내려받기 대상이 아니다")
+        } catch (_: IllegalArgumentException) {
+        }
+        for (format in listOf(OutputFormat.M4A, OutputFormat.FLAC, OutputFormat.SRT)) {
+            try {
+                dl(format, 192)
+                fail("$format 는 품질 값을 받지 않는다")
+            } catch (_: IllegalArgumentException) {
+            }
+        }
+    }
 }

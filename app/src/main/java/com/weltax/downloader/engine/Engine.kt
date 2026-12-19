@@ -166,7 +166,7 @@ object Engine {
         jobId: String,
         jobDir: File,
         onProgress: (Progress) -> Unit,
-    ): File = withContext(Dispatchers.IO) {
+    ): List<File> = withContext(Dispatchers.IO) {
         val request = YoutubeDLRequest(spec.parsed.canonical)
         YtdlpOptions.download(spec, jobDir.absolutePath, jsRuntimePath(app)).forEach { it.applyTo(request) }
 
@@ -194,7 +194,7 @@ object Engine {
             canceled.remove(jobId)
         }
 
-        locateOutput(jobDir, spec.format)
+        locateOutputs(jobDir, spec.format)
     }
 
     /** 실행 중인 작업(또는 정보 조회)을 중단한다. */
@@ -228,18 +228,21 @@ object Engine {
         return candidate?.absolutePath
     }
 
-    private fun locateOutput(dir: File, format: OutputFormat): File {
-        val file = dir.listFiles().orEmpty()
-            .filter { it.isFile && it.extension.equals(format.ext, ignoreCase = true) }
-            .maxByOrNull { it.length() }
+    /** 자막은 언어별로 여러 파일일 수 있고, 나머지 형식은 가장 큰 파일 하나다. */
+    private fun locateOutputs(dir: File, format: OutputFormat): List<File> {
+        val root = dir.canonicalFile
+        val matches = dir.listFiles().orEmpty()
+            .filter { it.isFile && it.extension.equals(format.ext, ignoreCase = true) && it.length() > 0L }
+            // yt-dlp 가 작업 폴더 밖에 쓴 파일을 집어 들지 않도록 위치를 확인한다.
+            .filter { it.canonicalFile.parentFile == root }
+        if (format.kind == Kind.Subtitles) {
+            if (matches.isEmpty()) {
+                throw WeltaxException(ErrorKind.Unavailable, "이 영상에는 한국어·영어 자막이 없어요.")
+            }
+            return matches.sortedBy { it.name }
+        }
+        val file = matches.maxByOrNull { it.length() }
             ?: throw WeltaxException(ErrorKind.Unknown, "결과 파일을 찾지 못했어요. 다시 시도해 주세요.")
-        if (file.length() <= 0L) {
-            throw WeltaxException(ErrorKind.Unknown, "결과 파일이 비어 있어요. 다시 시도해 주세요.")
-        }
-        // yt-dlp 가 작업 폴더 밖에 쓴 파일을 집어 들지 않도록 위치를 확인한다.
-        if (file.canonicalFile.parentFile != dir.canonicalFile) {
-            throw WeltaxException(ErrorKind.Unknown, "결과 파일 위치가 올바르지 않아요.")
-        }
-        return file
+        return listOf(file)
     }
 }

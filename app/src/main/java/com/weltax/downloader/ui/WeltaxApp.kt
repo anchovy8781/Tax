@@ -52,16 +52,16 @@ import com.weltax.downloader.data.Prefs
 import com.weltax.downloader.data.SavedFile
 import com.weltax.downloader.engine.Engine
 import com.weltax.downloader.engine.EngineState
-import com.weltax.downloader.engine.MP3_BITRATES
+import com.weltax.downloader.engine.Kind
 import com.weltax.downloader.engine.MediaInfo
 import com.weltax.downloader.engine.OutputFormat
 import com.weltax.downloader.engine.Phase
-import com.weltax.downloader.engine.Progress
 import com.weltax.downloader.engine.UpdateOutcome
 import com.weltax.downloader.engine.WeltaxException
 import com.weltax.downloader.engine.YoutubeUrl
 import com.weltax.downloader.state.DownloadCenter
-import com.weltax.downloader.state.Retry
+import com.weltax.downloader.state.ItemState
+import com.weltax.downloader.state.QueueItem
 import com.weltax.downloader.state.Screen
 import kotlinx.coroutines.launch
 
@@ -74,6 +74,7 @@ fun WeltaxApp(sharedText: String?, onSharedConsumed: () -> Unit) {
     val screen by DownloadCenter.screen.collectAsStateWithLifecycle()
     val inputError by DownloadCenter.inputError.collectAsStateWithLifecycle()
     val history by DownloadCenter.history.collectAsStateWithLifecycle()
+    val queue by DownloadCenter.queue.collectAsStateWithLifecycle()
     val engine by Engine.state.collectAsStateWithLifecycle()
 
     var input by rememberSaveable { mutableStateOf("") }
@@ -122,6 +123,7 @@ fun WeltaxApp(sharedText: String?, onSharedConsumed: () -> Unit) {
                 },
                 inputError = inputError,
                 history = history,
+                queue = queue,
                 engine = engine,
                 app = app,
                 onCheck = { DownloadCenter.analyze(input) },
@@ -140,26 +142,12 @@ fun WeltaxApp(sharedText: String?, onSharedConsumed: () -> Unit) {
                 ReadyScreen(
                     info = s.info,
                     prefs = prefs,
-                    onStart = { format, quality ->
-                        startWithPermission { DownloadCenter.startDownload(s.info, format, quality) }
+                    onAdd = { format, quality ->
+                        startWithPermission {
+                            if (DownloadCenter.enqueue(s.info, format, quality)) input = ""
+                        }
                     },
                     onOther = {
-                        input = ""
-                        DownloadCenter.reset()
-                    },
-                )
-            }
-
-            is Screen.Working -> WorkingScreen(s)
-
-            is Screen.Done -> {
-                BackHandler {
-                    input = ""
-                    DownloadCenter.reset()
-                }
-                DoneScreen(
-                    saved = s.saved,
-                    onNew = {
                         input = ""
                         DownloadCenter.reset()
                     },
@@ -232,6 +220,7 @@ private fun IdleScreen(
     onInput: (String) -> Unit,
     inputError: String?,
     history: List<SavedFile>,
+    queue: List<QueueItem>,
     engine: EngineState,
     app: Application,
     onCheck: () -> Unit,
@@ -278,6 +267,11 @@ private fun IdleScreen(
         PrimaryButton(Texts.Check, onClick = onCheck, enabled = input.isNotBlank())
 
         EngineBanner(engine, app)
+
+        if (queue.isNotEmpty()) {
+            Spacer(Modifier.height(40.dp))
+            QueueSection(queue, app)
+        }
 
         if (history.isNotEmpty()) {
             Spacer(Modifier.height(40.dp))
@@ -424,12 +418,17 @@ private fun FetchingScreen(videoId: String, engine: EngineState) {
 private fun ReadyScreen(
     info: MediaInfo,
     prefs: Prefs,
-    onStart: (OutputFormat, Int) -> Unit,
+    onAdd: (OutputFormat, Int) -> Unit,
     onOther: () -> Unit,
 ) {
+    val available = info.availableFormats()
     var format by remember(info.videoId) { mutableStateOf(OutputFormat.MP3) }
     var quality by remember(info.videoId, format) { mutableIntStateOf(info.defaultQuality(format)) }
+    var compact by remember(info.videoId, format) { mutableStateOf(false) }
     var legalOk by remember { mutableStateOf(prefs.legalAccepted) }
+
+    val options = info.qualityOptions(format)
+    val effective = if (compact) info.compactQuality(format) else quality
 
     Frame {
         Wordmark(Modifier.padding(top = 8.dp), compact = true)
@@ -444,35 +443,35 @@ private fun ReadyScreen(
         }
 
         Spacer(Modifier.height(28.dp))
-        Txt(Texts.Format, WxType.Label)
-        Spacer(Modifier.height(8.dp))
-        ChoiceRow(
-            options = OutputFormat.entries.filter { it == OutputFormat.MP3 || info.canMp4 },
-            selected = format,
-            label = { it.label },
-            onSelect = { format = it },
-        )
+        FormatGroup(Texts.FormatAudio, available.filter { it.kind == Kind.Audio }, format) { format = it }
+        val video = available.filter { it.kind == Kind.Video }
+        if (video.isNotEmpty()) {
+            Spacer(Modifier.height(16.dp))
+            FormatGroup(Texts.FormatVideo, video, format) { format = it }
+        }
+        val subs = available.filter { it.kind == Kind.Subtitles }
+        if (subs.isNotEmpty()) {
+            Spacer(Modifier.height(16.dp))
+            FormatGroup(Texts.FormatSubs, subs, format) { format = it }
+        }
 
-        Spacer(Modifier.height(20.dp))
-        Txt(if (format == OutputFormat.MP3) Texts.Mp3Quality else Texts.Mp4Quality, WxType.Label)
-        Spacer(Modifier.height(8.dp))
-        if (format == OutputFormat.MP3) {
+        if (options.isNotEmpty()) {
+            Spacer(Modifier.height(20.dp))
+            Txt(if (format == OutputFormat.MP3) Texts.Mp3Quality else Texts.Mp4Quality, WxType.Label)
+            Spacer(Modifier.height(8.dp))
             ChoiceRow(
-                options = MP3_BITRATES,
-                selected = quality,
-                label = { it.toString() },
+                options = options,
+                selected = effective,
+                label = { if (format == OutputFormat.MP3) it.toString() else "${it}p" },
                 onSelect = { quality = it },
+                enabled = !compact,
             )
-        } else {
-            ChoiceRow(
-                options = info.mp4Tiers(),
-                selected = quality,
-                label = { "${it}p" },
-                onSelect = { quality = it },
-            )
+            Spacer(Modifier.height(4.dp))
+            CheckRow(compact, { compact = it }, Texts.Compact)
+            if (compact) Txt(Texts.CompactNote, WxType.Small)
         }
         Spacer(Modifier.height(12.dp))
-        Txt(if (format == OutputFormat.MP3) Texts.Mp3Note else Texts.Mp4Note, WxType.Small)
+        Txt(Texts.formatNote(format), WxType.Small)
 
         Spacer(Modifier.height(28.dp))
         if (!prefs.legalAccepted) {
@@ -482,11 +481,11 @@ private fun ReadyScreen(
             Spacer(Modifier.height(16.dp))
         }
         PrimaryButton(
-            Texts.start(format.label),
+            Texts.AddToQueue,
             enabled = legalOk,
             onClick = {
                 prefs.legalAccepted = true
-                onStart(format, quality)
+                onAdd(format, effective)
             },
         )
         Spacer(Modifier.height(8.dp))
@@ -495,76 +494,149 @@ private fun ReadyScreen(
     }
 }
 
-// ---------------------------------------------------------------------- 진행 중
-
 @Composable
-private fun WorkingScreen(s: Screen.Working) {
-    val p: Progress = s.progress
-    val mode = when (p.phase) {
-        Phase.Preparing -> MeterMode.Sweep
-        Phase.Converting -> MeterMode.Pulse
-        else -> MeterMode.Determinate
-    }
-    val status = if (s.cancelling) Texts.Cancelling else Texts.phase(p.phase)
-    val eta = if (p.phase == Phase.Downloading && !s.cancelling) Texts.eta(p.etaSeconds) else null
-
-    Frame {
-        Wordmark(Modifier.padding(top = 8.dp), compact = true)
-        Spacer(Modifier.height(40.dp))
-        Txt(s.info.title, WxType.Title, maxLines = 2)
-        Spacer(Modifier.height(24.dp))
-        Txt("${p.percent}%", WxType.Percent)
-        Spacer(Modifier.height(16.dp))
-        BarMeter(s.info.videoId, p.percent / 100f, mode, "진행률 ${p.percent}%")
-        Spacer(Modifier.height(16.dp))
-        Txt(
-            listOfNotNull(status, eta).joinToString(" · "),
-            WxType.Label,
-            Modifier.semantics { liveRegion = LiveRegionMode.Polite },
-        )
-        Spacer(Modifier.height(8.dp))
-        Txt(Texts.BackgroundHint, WxType.Small)
-        Spacer(Modifier.height(24.dp))
-        TextAction(
-            Texts.Cancel,
-            enabled = !s.cancelling,
-            onClick = { DownloadCenter.cancelDownload() },
-        )
-    }
+private fun FormatGroup(
+    title: String,
+    formats: List<OutputFormat>,
+    selected: OutputFormat,
+    onSelect: (OutputFormat) -> Unit,
+) {
+    Txt(title, WxType.Label)
+    Spacer(Modifier.height(8.dp))
+    ChoiceRow(options = formats, selected = selected, label = { it.label }, onSelect = onSelect)
 }
 
-// ---------------------------------------------------------------------- 완료
+// ---------------------------------------------------------------------- 대기열
 
 @Composable
-private fun DoneScreen(saved: SavedFile, onNew: () -> Unit) {
+private fun QueueSection(queue: List<QueueItem>, app: Application) {
+    val zipping by DownloadCenter.zipping.collectAsStateWithLifecycle()
+    val zipResult by DownloadCenter.zipResult.collectAsStateWithLifecycle()
+    val notice by DownloadCenter.notice.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    Frame {
-        Wordmark(Modifier.padding(top = 8.dp), compact = true)
-        Spacer(Modifier.height(48.dp))
-        Heading(Texts.Saved, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-        Spacer(Modifier.height(16.dp))
-        Txt(saved.displayName, WxType.Title, maxLines = 3)
+
+    val active = queue.any { it.state == ItemState.Queued || it.state == ItemState.Running }
+    val finished = queue.any { it.state == ItemState.Done || it.state == ItemState.Failed || it.state == ItemState.Canceled }
+    val fileCount = queue.filter { it.state == ItemState.Done }.sumOf { item -> item.saved.count { it.format.kind != Kind.Archive } }
+
+    Txt("${Texts.Queue} ${queue.size}", WxType.Title.copy(fontSize = 18.sp), Modifier.semantics { heading() })
+    Spacer(Modifier.height(8.dp))
+    Divider()
+    for (item in queue) {
+        QueueRow(item)
+        Divider()
+    }
+    Spacer(Modifier.height(8.dp))
+    Row(horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
+        if (active) TextAction(Texts.CancelAll, onClick = { DownloadCenter.cancelAll() })
+        if (finished) TextAction(Texts.ClearFinished, onClick = { DownloadCenter.clearFinished() })
+    }
+    if (fileCount >= 2 && zipResult == null) {
+        Spacer(Modifier.height(8.dp))
+        OutlineButton(
+            if (zipping) Texts.Zipping else "${Texts.ZipAll} (${fileCount}개)",
+            enabled = !zipping,
+            onClick = { DownloadCenter.zipDone() },
+        )
         Spacer(Modifier.height(4.dp))
-        Txt("${saved.folder} · ${Texts.size(saved.sizeBytes)}", WxType.Small)
-        Spacer(Modifier.height(32.dp))
-        PrimaryButton(Texts.Open, onClick = { Opener.open(context, saved) })
-        Spacer(Modifier.height(12.dp))
-        OutlineButton(Texts.Share, onClick = { Opener.share(context, saved) })
-        Spacer(Modifier.height(12.dp))
-        TextAction(Texts.NewLink, onClick = onNew)
+        Txt(Texts.ZipHint, WxType.Small)
+    }
+    zipResult?.let { zip ->
+        Spacer(Modifier.height(16.dp))
+        Txt(Texts.ZipDone, WxType.Label, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        Txt("${zip.displayName} · ${zip.folder} · ${Texts.size(zip.sizeBytes)}", WxType.Small)
+        Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+            TextAction(Texts.Open, onClick = { Opener.open(context, zip) })
+            TextAction(Texts.Share, onClick = { Opener.share(context, zip) })
+        }
+    }
+    notice?.let {
+        Spacer(Modifier.height(8.dp))
+        Txt(it, WxType.Label.copy(color = Wx.Error), Modifier.semantics { liveRegion = LiveRegionMode.Polite })
     }
 }
 
-// ---------------------------------------------------------------------- 실패
+@Composable
+private fun QueueRow(item: QueueItem) {
+    val context = LocalContext.current
+    val p = item.progress
+    Column(Modifier.padding(vertical = 12.dp)) {
+        Txt(item.info.title, WxType.Label, maxLines = 2)
+        Txt(Texts.qualityLabel(item.format, item.quality), WxType.Small)
+
+        when (item.state) {
+            ItemState.Queued -> {
+                Txt(Texts.QueuedLabel, WxType.Small.copy(color = Wx.White))
+                TextAction(Texts.Cancel, onClick = { DownloadCenter.cancelItem(item.id) })
+            }
+
+            ItemState.Running -> {
+                val mode = when (p.phase) {
+                    Phase.Preparing -> MeterMode.Sweep
+                    Phase.Converting -> MeterMode.Pulse
+                    else -> MeterMode.Determinate
+                }
+                val status = if (item.cancelling) Texts.Cancelling else Texts.phase(p.phase)
+                val eta = if (p.phase == Phase.Downloading && !item.cancelling) Texts.eta(p.etaSeconds) else null
+                Spacer(Modifier.height(8.dp))
+                BarMeter(item.id, p.percent / 100f, mode, "진행률 ${p.percent}%", height = 40.dp)
+                Spacer(Modifier.height(8.dp))
+                Txt(
+                    (listOfNotNull(status, eta) + "${p.percent}%").joinToString(" · "),
+                    WxType.Label,
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite },
+                )
+                if (item.cancelling.not()) TextAction(Texts.Cancel, onClick = { DownloadCenter.cancelItem(item.id) })
+            }
+
+            ItemState.Done -> {
+                val first = item.saved.firstOrNull()
+                if (first != null) {
+                    Txt(
+                        if (item.saved.size > 1) "${Texts.Saved} · ${item.saved.size}개 · ${first.folder}"
+                        else "${Texts.Saved} · ${first.folder} · ${Texts.size(first.sizeBytes)}",
+                        WxType.Small.copy(color = Wx.Yellow),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                        TextAction(Texts.Open, onClick = { Opener.open(context, first) })
+                        TextAction(Texts.Share, onClick = { Opener.share(context, first) })
+                        TextAction(Texts.Remove, onClick = { DownloadCenter.removeItem(item.id) })
+                    }
+                }
+            }
+
+            ItemState.Failed -> {
+                val error = item.error
+                Txt(error?.message ?: Texts.FailedDownload, WxType.Label.copy(color = Wx.Error))
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (error?.updateMayHelp == true) {
+                        TextAction(Texts.UpdateAndRetry, onClick = { DownloadCenter.retryItem(item.id, updateFirst = true) })
+                    }
+                    TextAction(Texts.Retry, onClick = { DownloadCenter.retryItem(item.id) })
+                    TextAction(Texts.Remove, onClick = { DownloadCenter.removeItem(item.id) })
+                }
+            }
+
+            ItemState.Canceled -> {
+                Txt(Texts.Canceled, WxType.Small)
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    TextAction(Texts.AddAgain, onClick = { DownloadCenter.retryItem(item.id) })
+                    TextAction(Texts.Remove, onClick = { DownloadCenter.removeItem(item.id) })
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------- 링크 확인 실패
 
 @Composable
 private fun FailedScreen(failed: Screen.Failed, onOther: () -> Unit) {
     val error: WeltaxException = failed.error
-    val title = if (failed.retry is Retry.Analyze) Texts.FailedAnalyze else Texts.FailedDownload
     Frame {
         Wordmark(Modifier.padding(top = 8.dp), compact = true)
         Spacer(Modifier.height(48.dp))
-        Heading(title, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+        Heading(Texts.FailedAnalyze, Modifier.semantics { liveRegion = LiveRegionMode.Polite })
         Spacer(Modifier.height(16.dp))
         Txt(error.message, WxType.Body.copy(color = Wx.Error))
         Spacer(Modifier.height(32.dp))
@@ -576,9 +648,6 @@ private fun FailedScreen(failed: Screen.Failed, onOther: () -> Unit) {
             PrimaryButton(Texts.Retry, onClick = { DownloadCenter.retry() })
         }
         Spacer(Modifier.height(12.dp))
-        if (failed.info != null) {
-            TextAction(Texts.ReselectFormat, onClick = { DownloadCenter.backToReady() })
-        }
         TextAction(Texts.OtherLink, onClick = onOther)
     }
 }

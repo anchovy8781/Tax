@@ -19,7 +19,7 @@ data class Progress(
  * - 저장(복사) 단계는 호출하는 쪽이 별도로 표시한다.
  */
 class ProgressTracker(private val format: OutputFormat) {
-    private val expectedStreams = if (format == OutputFormat.MP4) 2 else 1
+    private val expectedStreams = if (format.kind == Kind.Video) 2 else 1
     private var streamIndex = 0
     private var converting = false
     private var lastPercent = 0

@@ -6,7 +6,7 @@ data class Arg(val flag: String, val value: String? = null)
 data class DownloadSpec(
     val parsed: ParsedUrl,
     val format: OutputFormat,
-    /** MP3 면 kbps, MP4 면 최대 세로(짧은 변) 해상도. */
+    /** MP3 면 kbps, 영상이면 최대 세로(짧은 변) 해상도. 그 밖의 형식은 0. */
     val quality: Int,
 )
 
@@ -37,16 +37,33 @@ object YtdlpOptions {
 
     fun download(spec: DownloadSpec, outputDir: String, jsRuntimePath: String?): List<Arg> {
         validateQuality(spec.format, spec.quality)
+        val out = Arg("-o", "$outputDir/$OUTPUT_TEMPLATE_NAME")
         val args = ArrayList<Arg>()
         args += common()
         args += jsRuntime(jsRuntimePath)
+
+        if (spec.format.kind == Kind.Subtitles) {
+            // 영상은 받지 않고 한국어·영어 자막만 SRT 로 받는다. 파일 이름은 <id>.<언어>.srt 가 된다.
+            args += listOf(
+                Arg("--no-mtime"),
+                Arg("--skip-download"),
+                Arg("--write-subs"),
+                Arg("--write-auto-subs"),
+                Arg("--sub-langs", "ko,en"),
+                Arg("--sub-format", "srt/vtt/best"),
+                Arg("--convert-subs", "srt"),
+                out,
+            )
+            return args
+        }
+
         args += listOf(
             Arg("--newline"),
             Arg("--progress"),
             Arg("--no-mtime"),
             Arg("--concurrent-fragments", "4"),
             Arg("--embed-metadata"),
-            Arg("-o", "$outputDir/$OUTPUT_TEMPLATE_NAME"),
+            out,
         )
         when (spec.format) {
             OutputFormat.MP3 -> args += listOf(
@@ -56,6 +73,22 @@ object YtdlpOptions {
                 Arg("--audio-quality", "${spec.quality}K"),
             )
 
+            // M4A/OPUS 는 YouTube 가 주는 AAC/Opus 를 우선 골라 다시 인코딩하지 않고 담는다(품질 손실 없음).
+            OutputFormat.M4A -> args += listOf(
+                Arg("-f", "ba[ext=m4a]/ba/b"),
+                Arg("-x"),
+                Arg("--audio-format", "m4a"),
+            )
+
+            OutputFormat.OPUS -> args += listOf(
+                Arg("-f", "ba[acodec=opus]/ba/b"),
+                Arg("-x"),
+                Arg("--audio-format", "opus"),
+            )
+
+            OutputFormat.WAV -> args += listOf(Arg("-f", "ba/b"), Arg("-x"), Arg("--audio-format", "wav"))
+            OutputFormat.FLAC -> args += listOf(Arg("-f", "ba/b"), Arg("-x"), Arg("--audio-format", "flac"))
+
             OutputFormat.MP4 -> args += listOf(
                 // 해상도 상한 안에서 H.264+AAC 를 우선해 폰/TV 어디서나 재생되게 한다.
                 Arg("-f", "bv*+ba/b"),
@@ -63,6 +96,22 @@ object YtdlpOptions {
                 Arg("--merge-output-format", "mp4"),
                 Arg("--remux-video", "mp4"),
             )
+
+            // WEBM 은 VP9+Opus 처럼 webm 에 그대로 담기는 조합만 고른다. 없으면 오류로 알린다(엉뚱한 코덱으로 합치지 않는다).
+            OutputFormat.WEBM -> args += listOf(
+                Arg("-f", "bv*[ext=webm]+ba[ext=webm]/b[ext=webm]"),
+                Arg("-S", "res:${spec.quality}"),
+                Arg("--merge-output-format", "webm"),
+            )
+
+            OutputFormat.MKV -> args += listOf(
+                Arg("-f", "bv*+ba/b"),
+                Arg("-S", "res:${spec.quality}"),
+                Arg("--merge-output-format", "mkv"),
+                Arg("--remux-video", "mkv"),
+            )
+
+            OutputFormat.SRT, OutputFormat.ZIP -> throw IllegalArgumentException("이 형식은 영상 다운로드 대상이 아니에요: ${spec.format.label}")
         }
         return args
     }
